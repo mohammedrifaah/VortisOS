@@ -746,36 +746,6 @@ final class LauncherController {
                 .show();
     }
 
-    private void addThemeChooser(LinearLayout page) {
-        HorizontalScrollView scroll = new HorizontalScrollView(activity);
-        scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout choices = new LinearLayout(activity);
-        choices.setOrientation(LinearLayout.HORIZONTAL);
-        for (String theme : THEMES) {
-            ThemePalette themePalette = ThemePalette.named(theme);
-            TextView choice = new TextView(activity);
-            choice.setText(theme);
-            choice.setTextColor(themePalette.text);
-            choice.setTextSize(13);
-            choice.setTypeface(null, Typeface.BOLD);
-            choice.setGravity(Gravity.CENTER);
-            choice.setPadding(dp(16), dp(12), dp(16), dp(12));
-            choice.setBackground(shape(themePalette.panel, dp(18),
-                    theme.equals(preferences.getTheme())
-                            ? themePalette.accent : themePalette.border));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    dp(122), dp(52));
-            params.rightMargin = dp(8);
-            choices.addView(choice, params);
-            choice.setOnClickListener(v -> {
-                preferences.setTheme(theme);
-                showScreen("settings");
-            });
-        }
-        scroll.addView(choices);
-        page.addView(scroll, matchWrap());
-    }
-
     private void addSettingRow(LinearLayout parent, String title, String summary,
                                Runnable action) {
         LinearLayout row = createPanel();
