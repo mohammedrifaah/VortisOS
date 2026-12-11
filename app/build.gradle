@@ -1,0 +1,22 @@
+
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.vortis.os'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.vortis.os'
+        minSdk 28
+        targetSdk 28
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
