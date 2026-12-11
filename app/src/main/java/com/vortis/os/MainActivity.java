@@ -27,10 +27,13 @@ public class MainActivity extends Activity {
 
     private final int background = Color.rgb(9, 12, 22);
     private final int cyan = Color.rgb(0, 220, 255);
+    private LauncherController launcherController;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        launcherController = new LauncherController(this);
+        if (launcherController.start()) return;
 
         getWindow().setStatusBarColor(background);
         getWindow().setNavigationBarColor(background);
@@ -161,5 +164,25 @@ public class MainActivity extends Activity {
                 ));
 
         setContentView(root);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (launcherController != null) launcherController.onResume();
+    }
+
+    @Override
+    protected void onPause() {
+        if (launcherController != null) launcherController.onPause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (launcherController != null) {
+            launcherController.onActivityResult(requestCode, resultCode, data);
+        }
     }
 }
