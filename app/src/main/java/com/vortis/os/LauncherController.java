@@ -633,13 +633,7 @@ final class LauncherController {
         icon.setBackground(shape(palette.panel, radius, palette.border));
         icon.setPadding(dp(7), dp(7), dp(7), dp(7));
         icon.setClipToOutline(true);
-        try {
-            icon.setImageDrawable(activity.getPackageManager()
-                    .getApplicationIcon(app.info));
-        } catch (PackageManager.NameNotFoundException exception) {
-            android.util.Log.w("VortisOS", "App icon is unavailable: " + app.packageName,
-                    exception);
-        }
+        icon.setImageDrawable(activity.getPackageManager().getApplicationIcon(app.info));
         return icon;
     }
 
