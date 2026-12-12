@@ -4,20 +4,24 @@ VortisOS is a Java-based Android launcher for Android 9 (API 28) and newer. It i
 an application, not replacement firmware; the existing system launcher remains
 available as a fallback.
 
-## Release 0.1
+## Release 0.2
 
-- Home screen with local time, date, battery and available-storage cards.
-- Application drawer showing launchable installed apps, their real icons, and
-  working launch actions.
-- Local application search and a five-app Dock. Long-press an app in the drawer
-  or search results to pin or remove it.
-- Obsidian, Quantum, Arctic and Emerald themes.
-- Settings for theme, responsive grid density, icon size and icon shape.
-- Launcher wallpaper selection through Android's document picker.
+- Premium tablet-first home screen with a large clock, real widgets, glass Dock,
+  wallpaper support, smooth screen transitions and a minimal home indicator.
+- Interactive Vortis Island that expands to show device time, battery and
+  charging status.
+- Application Library with real installed-app icons, launch actions and local
+  search. Long-press an app to pin or remove it from the Dock.
+- Launcher-level gestures: swipe up from the bottom for Home, hold for Recent
+  Apps, and swipe horizontally along the bottom to switch in-session recent apps.
+- Obsidian, Quantum, Arctic and Emerald Theme Studio palettes.
+- Grid density, icon size and icon shape settings.
+- Wallpaper selection through Android's document picker.
 
-These features use Android framework APIs and do not require a network
-connection or optional permissions. Later roadmap features are not represented
-by placeholder screens in this release.
+VortisOS preserves the Android `HOME` intent filter and remains a normal launcher
+application. Android system gesture navigation is controlled by Android and may
+require system-level launcher privileges; the launcher gestures above are
+implemented independently at the launcher layer.
 
 ## Build
 
