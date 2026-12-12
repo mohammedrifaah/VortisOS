@@ -3,8 +3,10 @@ package com.vortis.os;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -18,11 +20,14 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.StatFs;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.animation.ValueAnimator;
 import android.view.Gravity;
 import android.view.View;
 import android.view.MotionEvent;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -43,10 +48,10 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.LinkedHashSet;
 
 final class LauncherController {
     private static final int WALLPAPER_REQUEST = 41;
@@ -74,9 +79,22 @@ final class LauncherController {
     private FrameLayout islandContainer;
     private LinearLayout islandCompact;
     private LinearLayout islandExpanded;
+    private TextView islandCompactStatus;
+    private TextView homeBatteryValue;
+    private TextView homeBatteryCaption;
+    private TextView notificationAccessSummary;
     private boolean islandExpandedState;
+    private ValueAnimator islandAnimator;
     private final LinkedHashSet<String> recentPackages = new LinkedHashSet<>();
     private final Handler gestureHandler = new Handler(Looper.getMainLooper());
+    private FrameLayout screenRoot;
+    private boolean islandReceiverRegistered;
+    private final BroadcastReceiver islandReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            refreshIslandContent();
+        }
+    };
 
     LauncherController(Activity activity) {
         this.activity = activity;
@@ -93,10 +111,26 @@ final class LauncherController {
         clockHandler.removeCallbacks(clockTick);
         updateClock();
         clockHandler.post(clockTick);
+        if (!islandReceiverRegistered) {
+            IntentFilter filter = new IntentFilter(
+                    IslandNotificationListenerService.ACTION_UPDATED);
+            filter.addAction(Intent.ACTION_BATTERY_CHANGED);
+            activity.registerReceiver(islandReceiver, filter);
+            islandReceiverRegistered = true;
+        }
+        refreshIslandContent();
+        if (notificationAccessSummary != null) {
+            notificationAccessSummary.setText(notificationAccessSummaryText());
+        }
     }
 
     void onPause() {
         clockHandler.removeCallbacks(clockTick);
+        if (islandReceiverRegistered) {
+            activity.unregisterReceiver(islandReceiver);
+            islandReceiverRegistered = false;
+        }
+        gestureHandler.removeCallbacksAndMessages(null);
     }
 
     void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -115,18 +149,29 @@ final class LauncherController {
         }
     }
 
+    private String notificationAccessSummaryText() {
+        return IslandNotificationListenerService.isAccessEnabled(activity)
+                ? "Notification Access is enabled"
+                : "Optional · grant Notification Access";
+    }
+
     private void showScreen(String screen) {
         currentScreen = screen;
         palette = ThemePalette.named(preferences.getTheme());
         clockView = null;
         dateView = null;
+        homeBatteryValue = null;
+        homeBatteryCaption = null;
+        notificationAccessSummary = null;
+        if (islandAnimator != null) islandAnimator.cancel();
+        if (islandContainer != null) islandContainer.animate().cancel();
         updateSystemBars();
 
         FrameLayout root = new FrameLayout(activity);
+        screenRoot = root;
         root.setBackgroundColor(palette.background);
         addWallpaperLayer(root);
-        addDynamicIsland(root);
-        attachGestureNavigation(root);
+        if ("home".equals(screen)) addHomeAmbientLayer(root);
 
         LinearLayout shell = new LinearLayout(activity);
         shell.setOrientation(LinearLayout.VERTICAL);
@@ -161,11 +206,13 @@ final class LauncherController {
         }
 
         shell.addView(buildNavigation(), new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(38)));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44)));
+        addDynamicIsland(root);
         root.setAlpha(0f);
         root.setTranslationY(dp(8));
         activity.setContentView(root);
         root.animate().alpha(1f).translationY(0f).setDuration(180L).start();
+        if ("home".equals(screen)) animateHomeEntrance(page);
     }
 
     private void updateSystemBars() {
@@ -242,26 +289,32 @@ final class LauncherController {
     private void addDynamicIsland(FrameLayout root) {
         islandContainer = new FrameLayout(activity);
         islandContainer.setElevation(dp(12));
-        islandContainer.setBackground(shape(Color.argb(238, 20, 24, 34),
-                dp(22), Color.argb(70, 255, 255, 255)));
+        islandContainer.setBackground(glassDrawable(dp(26)));
         islandContainer.setClipToOutline(true);
-        islandContainer.setOnClickListener(v -> toggleDynamicIsland());
+        islandContainer.setOnClickListener(v -> animateIsland(!islandExpandedState));
 
         islandCompact = new LinearLayout(activity);
         islandCompact.setOrientation(LinearLayout.HORIZONTAL);
         islandCompact.setGravity(Gravity.CENTER_VERTICAL);
-        islandCompact.setPadding(dp(12), dp(7), dp(12), dp(7));
+        islandCompact.setPadding(dp(14), dp(8), dp(16), dp(8));
         TextView islandMark = addTextToLinear(islandCompact, "V",
                 12, palette.accent, true);
         islandMark.setGravity(Gravity.CENTER);
         islandMark.setBackground(shape(palette.accent, dp(9), palette.accent));
         islandMark.setPadding(dp(5), dp(1), dp(5), dp(1));
-        TextView islandStatus = addTextToLinear(islandCompact,
-                islandStatusText(), 12, palette.text, true);
-        islandStatus.setPadding(dp(8), 0, 0, 0);
-        islandCompact.setTag("islandStatus");
+        islandMark.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(25), dp(25)));
+        islandCompactStatus = addTextToLinear(islandCompact, "",
+                12, palette.text, true);
+        islandCompactStatus.setPadding(dp(9), 0, 0, 0);
+        islandCompactStatus.setSingleLine(true);
+        islandCompactStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        islandCompactStatus.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        islandExpanded = buildExpandedIsland();
+        islandExpanded = new LinearLayout(activity);
+        islandExpanded.setOrientation(LinearLayout.VERTICAL);
+        islandExpanded.setPadding(dp(18), dp(14), dp(18), dp(14));
         islandExpanded.setVisibility(View.GONE);
         islandContainer.addView(islandCompact, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -271,79 +324,197 @@ final class LauncherController {
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
-                dp(218), dp(44), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        params.topMargin = dp(12);
+                dp(228), dp(46), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        params.topMargin = dp(10);
         islandContainer.setLayoutParams(params);
         root.addView(islandContainer);
         islandExpandedState = false;
+        refreshIslandContent();
     }
 
-    private LinearLayout buildExpandedIsland() {
-        LinearLayout expanded = new LinearLayout(activity);
-        expanded.setOrientation(LinearLayout.VERTICAL);
-        expanded.setPadding(dp(16), dp(12), dp(16), dp(12));
+    private void refreshIslandContent() {
+        if (islandCompactStatus == null || islandExpanded == null) return;
+        IslandNotificationListenerService.IslandState state =
+                IslandNotificationListenerService.getState();
+        int battery = batteryLevel();
+        String compact = state.mediaTitle != null
+                ? "Now playing · " + state.mediaTitle
+                : state.timerText != null ? state.timerText
+                : battery < 0 ? "Vortis Island"
+                : batteryCaption().equals("Charging") ? battery + "% · Charging"
+                : battery + "% · Vortis";
+        islandCompactStatus.setText(compact);
+        if (homeBatteryValue != null) {
+            homeBatteryValue.setText(battery < 0 ? "N/A" : battery + "%");
+        }
+        if (homeBatteryCaption != null) homeBatteryCaption.setText(batteryCaption());
+        if (!islandExpandedState) return;
 
+        islandExpanded.removeAllViews();
         LinearLayout heading = new LinearLayout(activity);
         heading.setOrientation(LinearLayout.HORIZONTAL);
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        addTextToLinear(heading, "VORTIS ISLAND", 11, palette.accent, true);
+        TextView title = addTextToLinear(heading, "VORTIS ISLAND",
+                10, palette.accent, true);
+        title.setLetterSpacing(0.1f);
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
         heading.addView(new View(activity),
                 new LinearLayout.LayoutParams(0, 1, 1f));
-        addTextToLinear(heading, "Live", 11, palette.muted, false);
-        expanded.addView(heading, matchWrap());
-        addTextToLinear(expanded, new SimpleDateFormat("EEEE, d MMMM",
-                Locale.getDefault()).format(new Date()), 13, palette.text, true);
-        addTextToLinear(expanded, islandStatusText(), 12, palette.muted, false);
-        addTextToLinear(expanded, "Battery and storage update on this device.",
-                11, palette.muted, false);
-        return expanded;
-    }
+        TextView close = addTextToLinear(heading, "×", 20, palette.muted, false);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(dp(10), 0, 0, 0);
+        close.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        close.setOnClickListener(v -> animateIsland(false));
+        islandExpanded.addView(heading, matchWrap());
 
-    private String islandStatusText() {
-        BatteryManager manager = (BatteryManager)
-                activity.getSystemService(Context.BATTERY_SERVICE);
-        int percent = manager == null ? -1
-                : manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-        Intent batteryIntent = activity.registerReceiver(null,
-                new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        int status = batteryIntent == null ? -1
-                : batteryIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
-        boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING
-                || status == BatteryManager.BATTERY_STATUS_FULL;
-        if (percent >= 0 && charging) return percent + "%  •  Charging";
-        if (percent >= 0) return percent + "%  •  Device ready";
-        return "Vortis is ready";
-    }
+        LinearLayout deviceLine = new LinearLayout(activity);
+        deviceLine.setOrientation(LinearLayout.HORIZONTAL);
+        deviceLine.setGravity(Gravity.CENTER_VERTICAL);
+        TextView batteryText = addTextToLinear(deviceLine,
+                (battery < 0 ? "Battery unavailable" : battery + "% battery"),
+                13, palette.text, true);
+        batteryText.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView batteryState = addTextToLinear(deviceLine,
+                batteryCaption(), 12, palette.muted, false);
+        batteryState.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        islandExpanded.addView(deviceLine, matchWrap());
 
-    private void toggleDynamicIsland() {
-        if (islandContainer == null) return;
-        if (islandExpandedState) {
-            islandExpandedState = false;
-            islandExpanded.setVisibility(View.GONE);
-            islandCompact.setVisibility(View.VISIBLE);
-            islandContainer.animate().setDuration(220L)
-                    .translationY(0f)
-                    .withEndAction(() -> islandContainer.animate().cancel());
-            islandContainer.getLayoutParams().width = dp(218);
-            islandContainer.getLayoutParams().height = dp(44);
-            islandContainer.requestLayout();
-        } else {
-            islandExpandedState = true;
-            islandCompact.setVisibility(View.GONE);
-            islandExpanded.setVisibility(View.VISIBLE);
-            islandExpanded.removeAllViews();
-            LinearLayout expanded = buildExpandedIsland();
-            while (expanded.getChildCount() > 0) {
-                islandExpanded.addView(expanded.getChildAt(0));
+        if (state.mediaTitle != null) {
+            addSpace(islandExpanded, 8);
+            LinearLayout mediaRow = new LinearLayout(activity);
+            mediaRow.setOrientation(LinearLayout.HORIZONTAL);
+            mediaRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout mediaLabels = new LinearLayout(activity);
+            mediaLabels.setOrientation(LinearLayout.VERTICAL);
+            TextView mediaTitle = addTextToLinear(mediaLabels,
+                    state.mediaTitle, 14, palette.text, true);
+            mediaTitle.setSingleLine(true);
+            mediaTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            TextView subtitle = addTextToLinear(mediaLabels,
+                    state.mediaSubtitle == null ? "Media" : state.mediaSubtitle,
+                    11, palette.muted, false);
+            subtitle.setSingleLine(true);
+            subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            mediaRow.addView(mediaLabels, new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            if (state.mediaControllable) {
+                TextView playPause = addTextToLinear(mediaRow,
+                        state.playing ? "Ⅱ" : "▶", 17, palette.accent, true);
+                playPause.setGravity(Gravity.CENTER);
+                playPause.setPadding(dp(14), dp(5), dp(5), dp(5));
+                playPause.setLayoutParams(new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
+                playPause.setOnClickListener(v ->
+                        IslandNotificationListenerService.togglePlayback());
             }
-            islandContainer.getLayoutParams().width = dp(330);
-            islandContainer.getLayoutParams().height = dp(128);
-            islandContainer.requestLayout();
+            islandExpanded.addView(mediaRow, matchWrap());
+        }
+        if (state.timerText != null) {
+            addSpace(islandExpanded, 6);
+            addTextToLinear(islandExpanded, state.timerLabel + "  ·  "
+                    + state.timerText,
+                    12, palette.text, true);
+        }
+        for (String item : state.notifications) {
+            addSpace(islandExpanded, 5);
+            TextView notification = addTextToLinear(islandExpanded, item,
+                    12, palette.muted, false);
+            notification.setMaxLines(1);
+            notification.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        }
+        if (!IslandNotificationListenerService.isAccessEnabled(activity)) {
+            addSpace(islandExpanded, 7);
+            TextView enable = addTextToLinear(islandExpanded,
+                    "Enable media, timer & notification updates", 11,
+                    palette.accent, true);
+            enable.setOnClickListener(v -> openNotificationAccessSettings());
         }
     }
 
-    private void attachGestureNavigation(FrameLayout root) {
-        root.setOnTouchListener(new View.OnTouchListener() {
+    private void animateIsland(boolean expand) {
+        if (islandContainer == null || islandExpandedState == expand) return;
+        if (islandAnimator != null) islandAnimator.cancel();
+        islandCompact.animate().cancel();
+        islandExpanded.animate().cancel();
+        islandExpandedState = expand;
+        if (expand) {
+            refreshIslandContent();
+            islandExpanded.setVisibility(View.VISIBLE);
+            islandExpanded.setAlpha(0f);
+            islandExpanded.setTranslationY(dp(8));
+            islandCompact.animate().alpha(0f).setDuration(90L)
+                    .withEndAction(() -> islandCompact.setVisibility(View.GONE)).start();
+        } else {
+            islandCompact.setVisibility(View.VISIBLE);
+            islandCompact.setAlpha(0f);
+            islandExpanded.animate().alpha(0f).setTranslationY(dp(6))
+                    .setDuration(100L).withEndAction(() -> {
+                        islandExpanded.setVisibility(View.GONE);
+                        islandExpanded.setAlpha(1f);
+                        islandExpanded.setTranslationY(0f);
+                    }).start();
+        }
+        int width = activity.getResources().getDisplayMetrics().widthPixels;
+        int compactWidth = dp(228);
+        int expandedWidth = Math.max(dp(280), Math.min(dp(390), width - dp(36)));
+        int compactHeight = dp(46);
+        int expandedHeight = dp(218);
+        int startWidth = expand ? compactWidth : expandedWidth;
+        int endWidth = expand ? expandedWidth : compactWidth;
+        int startHeight = expand ? compactHeight : expandedHeight;
+        int endHeight = expand ? expandedHeight : compactHeight;
+        islandAnimator = ValueAnimator.ofFloat(0f, 1f);
+        islandAnimator.setDuration(250L);
+        islandAnimator.setInterpolator(new DecelerateInterpolator());
+        islandAnimator.addUpdateListener(value -> {
+            float fraction = (float) value.getAnimatedValue();
+            View.LayoutParams params = islandContainer.getLayoutParams();
+            params.width = (int) (startWidth + (endWidth - startWidth) * fraction);
+            params.height = (int) (startHeight + (endHeight - startHeight) * fraction);
+            islandContainer.setLayoutParams(params);
+        });
+        islandAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                if (islandExpandedState != expand) return;
+                if (expand) {
+                    islandExpanded.animate().alpha(1f).translationY(0f)
+                            .setDuration(120L).start();
+                } else {
+                    islandCompact.animate().alpha(1f).setDuration(100L).start();
+                }
+            }
+        });
+        islandAnimator.start();
+    }
+
+    private int batteryLevel() {
+        BatteryManager manager = (BatteryManager)
+                activity.getSystemService(Context.BATTERY_SERVICE);
+        int level = manager == null ? -1
+                : manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        return level >= 0 ? level : -1;
+    }
+
+    private void openNotificationAccessSettings() {
+        try {
+            activity.startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+        } catch (ActivityNotFoundException exception) {
+            Toast.makeText(activity, "Notification Access settings are unavailable",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void attachGestureNavigation(View gestureZone) {
+        gestureZone.setOnTouchListener(new View.OnTouchListener() {
             float startX;
             float startY;
             boolean holding;
@@ -354,9 +525,7 @@ final class LauncherController {
 
             @Override
             public boolean onTouch(View view, MotionEvent event) {
-                int bottomLimit = view.getHeight() - dp(112);
                 if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                    if (event.getY() < bottomLimit) return false;
                     startX = event.getX();
                     startY = event.getY();
                     holding = false;
@@ -384,22 +553,18 @@ final class LauncherController {
                     }
                     return true;
                 }
-                return false;
+                return event.getAction() == MotionEvent.ACTION_CANCEL;
             }
         });
     }
 
     private void switchRecentApp(boolean forward) {
-        List<LauncherApp> candidates = getLaunchableApps();
+        List<LauncherApp> candidates = getRecentApps();
         if (candidates.isEmpty()) return;
-        List<String> packages = new ArrayList<>(recentPackages);
-        for (LauncherApp app : candidates) {
-            if (!packages.contains(app.packageName)) packages.add(app.packageName);
-        }
-        if (packages.isEmpty()) return;
-        String current = activity.getPackageName();
-        int index = packages.indexOf(current);
-        if (index < 0) index = 0;
+        List<String> packages = new ArrayList<>();
+        for (LauncherApp app : candidates) packages.add(app.packageName);
+        int index = packages.indexOf(activity.getPackageName());
+        if (index < 0) index = forward ? -1 : 0;
         int next = forward
                 ? (index + 1) % packages.size()
                 : (index - 1 + packages.size()) % packages.size();
@@ -412,21 +577,21 @@ final class LauncherController {
     }
 
     private void showRecentApps() {
-        List<LauncherApp> apps = getLaunchableApps();
+        List<LauncherApp> apps = getRecentApps();
         if (apps.isEmpty()) {
-            Toast.makeText(activity, "No recent applications",
+            Toast.makeText(activity, "Open an app from Vortis to add it to Recents",
                     Toast.LENGTH_SHORT).show();
             return;
         }
         FrameLayout overlay = new FrameLayout(activity);
         overlay.setBackgroundColor(Color.argb(210, 8, 11, 18));
         overlay.setClickable(true);
+        overlay.setOnClickListener(v -> dismissRecentOverlay(overlay));
 
-        LinearLayout panel = new LinearLayout(activity);
+        LinearLayout panel = createGlassPanel();
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(18), dp(18), dp(18), dp(18));
-        panel.setBackground(shape(Color.argb(238, 28, 34, 46),
-                dp(24), Color.argb(70, 255, 255, 255)));
+        panel.setPadding(dp(22), dp(22), dp(22), dp(18));
+        panel.setOnClickListener(v -> { });
         addTextToLinear(panel, "Recent Apps", 24, palette.text, true);
         addTextToLinear(panel, "Swipe horizontally to switch", 12,
                 palette.muted, false);
@@ -452,9 +617,7 @@ final class LauncherController {
             label.setEllipsize(android.text.TextUtils.TruncateAt.END);
             card.setOnClickListener(v -> {
                 launchApp(app);
-                if (overlay.getParent() instanceof FrameLayout) {
-                    ((FrameLayout) overlay.getParent()).removeView(overlay);
-                }
+                dismissRecentOverlay(overlay);
             });
             row.addView(card, new LinearLayout.LayoutParams(dp(92), dp(112)));
             shown++;
@@ -463,21 +626,37 @@ final class LauncherController {
         TextView close = addTextToLinear(panel, "Close", 13, palette.accent, true);
         close.setGravity(Gravity.CENTER);
         close.setPadding(dp(12), dp(10), dp(12), dp(10));
-        close.setOnClickListener(v -> {
-            if (overlay.getParent() instanceof FrameLayout) {
-                ((FrameLayout) overlay.getParent()).removeView(overlay);
-            }
-        });
+        close.setOnClickListener(v -> dismissRecentOverlay(overlay));
 
         FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
-                dp(360), FrameLayout.LayoutParams.WRAP_CONTENT,
+                Math.min(dp(440), activity.getResources().getDisplayMetrics().widthPixels
+                        - dp(40)), FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER);
         overlay.addView(panel, panelParams);
-        FrameLayout root = (FrameLayout) activity.findViewById(android.R.id.content);
-        if (root != null) root.addView(overlay,
+        if (screenRoot != null) screenRoot.addView(overlay,
                 new FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    private List<LauncherApp> getRecentApps() {
+        List<LauncherApp> installed = getLaunchableApps();
+        List<LauncherApp> result = new ArrayList<>();
+        for (String packageName : recentPackages) {
+            for (LauncherApp app : installed) {
+                if (app.packageName.equals(packageName)) {
+                    result.add(0, app);
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+
+    private void dismissRecentOverlay(FrameLayout overlay) {
+        if (overlay.getParent() instanceof FrameLayout) {
+            ((FrameLayout) overlay.getParent()).removeView(overlay);
+        }
     }
 
     private TextView addTextToLinear(LinearLayout parent, String value, int size,
@@ -492,65 +671,149 @@ final class LauncherController {
     }
 
     private void buildHomePage(LinearLayout page) {
-        addSpace(page, 44);
-        addText(page, greeting(), 16, palette.muted, false);
-        clockView = addText(page, "", 72, palette.text, true);
+        page.setPadding(dp(30), 0, dp(30), dp(22));
+        addSpace(page, 76);
+
+        LinearLayout hero = new LinearLayout(activity);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setGravity(Gravity.CENTER);
+        TextView eyebrow = addText(hero, "V O R T I S   /   H O M E", 11,
+                palette.accent, true);
+        eyebrow.setGravity(Gravity.CENTER);
+        eyebrow.setLetterSpacing(0.08f);
+        addSpace(hero, 14);
+        TextView greeting = addText(hero, greeting(), 15, palette.muted, false);
+        greeting.setGravity(Gravity.CENTER);
+        clockView = addText(hero, "", 82, palette.text, false);
+        clockView.setGravity(Gravity.CENTER);
         clockView.setIncludeFontPadding(false);
-        clockView.setLetterSpacing(-0.055f);
-        dateView = addText(page, "", 16, palette.muted, false);
+        clockView.setLetterSpacing(-0.06f);
+        clockView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        dateView = addText(hero, "", 17, palette.muted, false);
+        dateView.setGravity(Gravity.CENTER);
         updateClock();
-        addSpace(page, 20);
+        page.addView(hero, matchWrap());
 
-        LinearLayout searchCard = createPanel();
-        searchCard.setOrientation(LinearLayout.HORIZONTAL);
-        searchCard.setGravity(Gravity.CENTER_VERTICAL);
-        searchCard.setPadding(dp(18), dp(12), dp(18), dp(12));
-        TextView searchGlyph = addText(searchCard, "⌕", 22, palette.accent, true);
-        searchGlyph.setLayoutParams(new LinearLayout.LayoutParams(
-                dp(36), LinearLayout.LayoutParams.WRAP_CONTENT));
-        TextView searchLabel = addText(searchCard, "Search your apps",
-                15, palette.muted, false);
-        searchLabel.setLayoutParams(new LinearLayout.LayoutParams(
+        addSpace(page, 38);
+        LinearLayout sectionHeader = new LinearLayout(activity);
+        sectionHeader.setOrientation(LinearLayout.HORIZONTAL);
+        sectionHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView statusTitle = addText(sectionHeader, "A moment, at a glance",
+                17, palette.text, true);
+        statusTitle.setLayoutParams(new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        searchCard.setOnClickListener(v -> showScreen("search"));
-        page.addView(searchCard, matchWrap());
+        TextView statusCaption = addText(sectionHeader, "DEVICE", 10,
+                palette.muted, true);
+        statusCaption.setLetterSpacing(0.12f);
+        statusCaption.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        page.addView(sectionHeader, matchWrap());
+        addSpace(page, 12);
 
-        addSpace(page, 18);
         LinearLayout widgetRow = new LinearLayout(activity);
         widgetRow.setOrientation(LinearLayout.HORIZONTAL);
-        widgetRow.addView(buildBatteryCard(), new LinearLayout.LayoutParams(
-                0, dp(124), 1f));
+        widgetRow.addView(buildHomeMetricCard("BATTERY", batteryPercentage(),
+                batteryCaption(), "◌"), new LinearLayout.LayoutParams(0,
+                dp(142), 1f));
         LinearLayout.LayoutParams storageParams = new LinearLayout.LayoutParams(
-                0, dp(124), 1f);
-        storageParams.leftMargin = dp(10);
-        widgetRow.addView(buildStorageCard(), storageParams);
+                0, dp(142), 1f);
+        storageParams.leftMargin = dp(12);
+        widgetRow.addView(buildHomeMetricCard("AVAILABLE", formatStorage(
+                new StatFs(Environment.getDataDirectory().getPath())
+                        .getAvailableBytes()), "Device storage", "⌑"), storageParams);
         page.addView(widgetRow, matchWrap());
 
-        addSpace(page, 18);
-        page.addView(buildDock(), matchWrap());
-        addSpace(page, 12);
-        TextView allApps = addText(page, "App Library", 12, palette.accent, true);
-        allApps.setGravity(Gravity.CENTER);
-        allApps.setOnClickListener(v -> showScreen("apps"));
-        addSpace(page, 12);
-        LinearLayout utilityRow = new LinearLayout(activity);
-        utilityRow.setOrientation(LinearLayout.HORIZONTAL);
-        utilityRow.setGravity(Gravity.CENTER);
-        TextView widgets = addTextToLinear(utilityRow, "Widgets", 12,
-                palette.muted, true);
-        widgets.setGravity(Gravity.CENTER);
-        widgets.setPadding(dp(12), dp(8), dp(12), dp(8));
-        widgets.setLayoutParams(new LinearLayout.LayoutParams(
+        addSpace(page, 32);
+        LinearLayout dockHeader = new LinearLayout(activity);
+        dockHeader.setOrientation(LinearLayout.HORIZONTAL);
+        dockHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView dockTitle = addText(dockHeader, "Favourites", 17,
+                palette.text, true);
+        dockTitle.setLayoutParams(new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        widgets.setOnClickListener(v -> showScreen("widgets"));
-        TextView settings = addTextToLinear(utilityRow, "Theme Studio", 12,
+        TextView libraryLink = addText(dockHeader, "APP LIBRARY  ↗", 10,
                 palette.accent, true);
-        settings.setGravity(Gravity.CENTER);
-        settings.setPadding(dp(12), dp(8), dp(12), dp(8));
-        settings.setLayoutParams(new LinearLayout.LayoutParams(
+        libraryLink.setLetterSpacing(0.06f);
+        libraryLink.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        libraryLink.setOnClickListener(v -> showScreen("apps"));
+        page.addView(dockHeader, matchWrap());
+        addSpace(page, 12);
+        page.addView(buildDock(), matchWrap());
+
+        addSpace(page, 18);
+        LinearLayout shortcuts = new LinearLayout(activity);
+        shortcuts.setOrientation(LinearLayout.HORIZONTAL);
+        shortcuts.setGravity(Gravity.CENTER);
+        addHomeShortcut(shortcuts, "⌕", "Search", "search");
+        addHomeShortcut(shortcuts, "▦", "Widgets", "widgets");
+        addHomeShortcut(shortcuts, "◉", "Theme Studio", "settings");
+        page.addView(shortcuts, matchWrap());
+    }
+
+    private View buildHomeMetricCard(String title, String value, String detail,
+                                     String glyph) {
+        LinearLayout card = createGlassPanel();
+        card.setPadding(dp(17), dp(15), dp(17), dp(14));
+        LinearLayout heading = new LinearLayout(activity);
+        heading.setOrientation(LinearLayout.HORIZONTAL);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView label = addText(heading, title, 10, palette.muted, true);
+        label.setLetterSpacing(0.1f);
+        label.setLayoutParams(new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        settings.setOnClickListener(v -> showScreen("settings"));
-        page.addView(utilityRow, matchWrap());
+        TextView mark = addText(heading, glyph, 16, palette.accent, true);
+        mark.setGravity(Gravity.CENTER);
+        mark.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        card.addView(heading, matchWrap());
+        TextView number = addText(card, value, 31, palette.text, false);
+        number.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        number.setPadding(0, dp(12), 0, dp(3));
+        TextView caption = addText(card, detail, 12, palette.muted, false);
+        caption.setSingleLine(true);
+        caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        if ("BATTERY".equals(title)) {
+            homeBatteryValue = number;
+            homeBatteryCaption = caption;
+        }
+        return card;
+    }
+
+    private void addHomeShortcut(LinearLayout row, String glyph, String label,
+                                 String target) {
+        LinearLayout shortcut = new LinearLayout(activity);
+        shortcut.setOrientation(LinearLayout.VERTICAL);
+        shortcut.setGravity(Gravity.CENTER);
+        TextView icon = addText(shortcut, glyph, 19, palette.accent, true);
+        icon.setGravity(Gravity.CENTER);
+        TextView text = addText(shortcut, label, 11, palette.muted, false);
+        text.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                0, dp(50), 1f);
+        row.addView(shortcut, params);
+        shortcut.setOnClickListener(v -> showScreen(target));
+    }
+
+    private String batteryPercentage() {
+        BatteryManager manager = (BatteryManager)
+                activity.getSystemService(Context.BATTERY_SERVICE);
+        int percent = manager == null ? -1
+                : manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        return percent >= 0 ? percent + "%" : "N/A";
+    }
+
+    private String batteryCaption() {
+        Intent statusIntent = activity.registerReceiver(null,
+                new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int status = statusIntent == null ? -1
+                : statusIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        if (status == BatteryManager.BATTERY_STATUS_CHARGING) return "Charging";
+        if (status == BatteryManager.BATTERY_STATUS_FULL) return "Fully charged";
+        return "Battery level";
     }
 
     private void buildAppsPage(LinearLayout page) {
@@ -666,6 +929,12 @@ final class LauncherController {
                         }));
 
         addSpace(page, 22);
+        addSectionTitle(page, "Vortis Island");
+        notificationAccessSummary = addSettingRow(page,
+                "Live media, timers & notifications",
+                notificationAccessSummaryText(), this::openNotificationAccessSettings);
+
+        addSpace(page, 22);
         addSectionTitle(page, "Wallpaper");
         addSettingRow(page, "Choose wallpaper",
                 preferences.getWallpaperUri().isEmpty()
@@ -684,7 +953,7 @@ final class LauncherController {
         addText(page, "Long-press an app in Applications to add or remove it from the Dock. "
                 + "Up to five apps can be pinned.", 14, palette.muted, false);
         addSpace(page, 24);
-        addText(page, "VortisOS 0.1 · Android 9 and newer", 12, palette.muted, false);
+        addText(page, "VortisOS · Android 9 and newer", 12, palette.muted, false);
     }
 
     private void addThemeChooser(LinearLayout page) {
@@ -757,11 +1026,10 @@ final class LauncherController {
     }
 
     private View buildDock() {
-        LinearLayout dock = createPanel();
+        LinearLayout dock = createGlassPanel();
         dock.setOrientation(LinearLayout.HORIZONTAL);
         dock.setGravity(Gravity.CENTER);
-        dock.setPadding(dp(8), dp(8), dp(8), dp(8));
-        dock.setElevation(dp(8));
+        dock.setPadding(dp(10), dp(9), dp(10), dp(9));
         List<LauncherApp> apps = getLaunchableApps();
         Set<String> chosen = preferences.hasCustomDock()
                 ? preferences.getDockPackages() : defaultDockPackages(apps);
@@ -791,7 +1059,13 @@ final class LauncherController {
         label.setGravity(Gravity.CENTER);
         label.setSingleLine(true);
         label.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        item.setOnClickListener(v -> launchApp(app));
+        item.setOnClickListener(v -> {
+            item.animate().scaleX(0.94f).scaleY(0.94f)
+                    .setDuration(75L).withEndAction(() ->
+                            item.animate().scaleX(1f).scaleY(1f)
+                                    .setDuration(100L).start()).start();
+            launchApp(app);
+        });
         return item;
     }
 
@@ -799,11 +1073,20 @@ final class LauncherController {
         LinearLayout nav = new LinearLayout(activity);
         nav.setOrientation(LinearLayout.VERTICAL);
         nav.setGravity(Gravity.CENTER);
-        nav.setPadding(0, dp(5), 0, dp(5));
+        nav.setPadding(0, dp(3), 0, dp(6));
+        FrameLayout gestureZone = new FrameLayout(activity);
+        gestureZone.setClickable(true);
         View indicator = new View(activity);
-        indicator.setBackground(shape(palette.text, dp(2), palette.text));
-        indicator.setAlpha(palette.light ? 0.72f : 0.86f);
-        nav.addView(indicator, new LinearLayout.LayoutParams(dp(112), dp(4)));
+        indicator.setBackground(shape(Color.argb(220, Color.red(palette.text),
+                Color.green(palette.text), Color.blue(palette.text)), dp(3),
+                Color.argb(150, Color.red(palette.text),
+                        Color.green(palette.text), Color.blue(palette.text))));
+        FrameLayout.LayoutParams marker = new FrameLayout.LayoutParams(
+                dp(112), dp(5), Gravity.CENTER);
+        gestureZone.addView(indicator, marker);
+        nav.addView(gestureZone, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(34)));
+        attachGestureNavigation(gestureZone);
         return nav;
     }
 
@@ -949,9 +1232,12 @@ final class LauncherController {
                         Toast.LENGTH_SHORT).show();
                 return;
             }
+            activity.startActivity(launch);
             recentPackages.remove(app.packageName);
             recentPackages.add(app.packageName);
-            activity.startActivity(launch);
+            while (recentPackages.size() > 10) {
+                recentPackages.remove(recentPackages.iterator().next());
+            }
         } catch (ActivityNotFoundException | SecurityException exception) {
             android.util.Log.w("VortisOS", "Unable to launch " + app.packageName, exception);
             Toast.makeText(activity, "Unable to open " + app.label, Toast.LENGTH_SHORT).show();
@@ -1011,15 +1297,15 @@ final class LauncherController {
                 .show();
     }
 
-    private void addSettingRow(LinearLayout parent, String title, String summary,
-                               Runnable action) {
+    private TextView addSettingRow(LinearLayout parent, String title, String summary,
+                                   Runnable action) {
         LinearLayout row = createPanel();
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout labels = new LinearLayout(activity);
         labels.setOrientation(LinearLayout.VERTICAL);
         addText(labels, title, 15, palette.text, true);
-        addText(labels, summary, 12, palette.muted, false);
+        TextView summaryView = addText(labels, summary, 12, palette.muted, false);
         row.addView(labels, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         TextView arrow = addText(row, "›", 24, palette.accent, false);
@@ -1028,6 +1314,7 @@ final class LauncherController {
         LinearLayout.LayoutParams params = matchWrap();
         params.bottomMargin = dp(8);
         parent.addView(row, params);
+        return summaryView;
     }
 
     private EditText searchInput(String hint) {
@@ -1048,6 +1335,55 @@ final class LauncherController {
         panel.setPadding(dp(16), dp(14), dp(16), dp(14));
         panel.setBackground(shape(palette.panel, dp(20), palette.border));
         return panel;
+    }
+
+    private LinearLayout createGlassPanel() {
+        LinearLayout panel = new LinearLayout(activity);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(16), dp(14), dp(16), dp(14));
+        panel.setBackground(glassDrawable(dp(26)));
+        panel.setElevation(dp(7));
+        return panel;
+    }
+
+    private void addHomeAmbientLayer(FrameLayout root) {
+        int glow = Color.argb(palette.light ? 30 : 42,
+                Color.red(palette.accent), Color.green(palette.accent),
+                Color.blue(palette.accent));
+        GradientDrawable ambientDrawable = new GradientDrawable();
+        ambientDrawable.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+        ambientDrawable.setGradientRadius(dp(420));
+        ambientDrawable.setGradientCenter(0.5f, 0.28f);
+        ambientDrawable.setColors(new int[]{glow, Color.TRANSPARENT});
+        View ambient = new View(activity);
+        ambient.setBackground(ambientDrawable);
+        root.addView(ambient, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    private GradientDrawable glassDrawable(int radius) {
+        int base = palette.panel;
+        int surface = Color.argb(palette.light ? 198 : 154,
+                Color.red(base), Color.green(base), Color.blue(base));
+        int border = Color.argb(palette.light ? 180 : 118,
+                Color.red(palette.border), Color.green(palette.border),
+                Color.blue(palette.border));
+        return shape(surface, radius, border);
+    }
+
+    private void animateHomeEntrance(LinearLayout page) {
+        page.post(() -> {
+            for (int i = 0; i < page.getChildCount(); i++) {
+                View child = page.getChildAt(i);
+                child.setAlpha(0f);
+                child.setTranslationY(dp(12));
+                child.animate().alpha(1f).translationY(0f)
+                        .setStartDelay(Math.min(i * 42L, 250L))
+                        .setDuration(280L).setInterpolator(new DecelerateInterpolator())
+                        .start();
+            }
+        });
     }
 
     private GradientDrawable shape(int color, int radius, int stroke) {
