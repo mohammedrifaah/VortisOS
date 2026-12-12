@@ -455,7 +455,7 @@ final class LauncherController {
         } else {
             islandCompact.setVisibility(View.VISIBLE);
             islandCompact.setAlpha(0f);
-            islandExpanded.animate().alpha(0f).setTranslationY(dp(6))
+            islandExpanded.animate().alpha(0f).translationY(dp(6))
                     .setDuration(100L).withEndAction(() -> {
                         islandExpanded.setVisibility(View.GONE);
                         islandExpanded.setAlpha(1f);
@@ -476,7 +476,8 @@ final class LauncherController {
         islandAnimator.setInterpolator(new DecelerateInterpolator());
         islandAnimator.addUpdateListener(value -> {
             float fraction = (float) value.getAnimatedValue();
-            View.LayoutParams params = islandContainer.getLayoutParams();
+            FrameLayout.LayoutParams params =
+                    (FrameLayout.LayoutParams) islandContainer.getLayoutParams();
             params.width = (int) (startWidth + (endWidth - startWidth) * fraction);
             params.height = (int) (startHeight + (endHeight - startHeight) * fraction);
             islandContainer.setLayoutParams(params);
