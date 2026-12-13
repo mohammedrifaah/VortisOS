@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -176,6 +177,12 @@ public class MainActivity extends Activity {
     protected void onPause() {
         if (launcherController != null) launcherController.onPause();
         super.onPause();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (launcherController != null) launcherController.onConfigurationChanged();
     }
 
     @Override

@@ -59,6 +59,16 @@ public final class IslandNotificationListenerService extends NotificationListene
         }
     }
 
+    static void previousTrack() {
+        MediaController controller = activeMediaController;
+        if (controller != null) controller.getTransportControls().skipToPrevious();
+    }
+
+    static void nextTrack() {
+        MediaController controller = activeMediaController;
+        if (controller != null) controller.getTransportControls().skipToNext();
+    }
+
     @Override
     public void onListenerConnected() {
         super.onListenerConnected();

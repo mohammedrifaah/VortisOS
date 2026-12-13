@@ -66,4 +66,20 @@ final class LauncherPreferences {
     void setDockPackages(Set<String> packages) {
         values.edit().putStringSet("dock_packages", new HashSet<>(packages)).apply();
     }
+
+    java.util.List<String> getDockOrder() {
+        String value = values.getString("dock_order", "");
+        java.util.List<String> result = new java.util.ArrayList<>();
+        if (value.isEmpty()) return result;
+        for (String packageName : value.split(",")) {
+            if (!packageName.isEmpty()) result.add(packageName);
+        }
+        return result;
+    }
+
+    void setDockOrder(java.util.List<String> packages) {
+        values.edit().putString("dock_order", android.text.TextUtils.join(",", packages)).apply();
+        values.edit().putStringSet("dock_packages",
+                new HashSet<>(packages)).apply();
+    }
 }
